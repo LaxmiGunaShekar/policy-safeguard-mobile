@@ -8,8 +8,10 @@ import android.provider.Settings
 import android.text.TextUtils
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.background
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
@@ -42,10 +45,10 @@ import com.policysafeguard.mobile.export.ReportCardRenderer
 import com.policysafeguard.mobile.service.PolicyAccessibilityService
 import com.policysafeguard.mobile.ui.MainViewModel
 import com.policysafeguard.mobile.ui.components.PasteTextDialog
-import com.policysafeguard.mobile.ui.components.SettingsDialog
 import com.policysafeguard.mobile.ui.components.UrlScannerDialog
 import com.policysafeguard.mobile.ui.screens.HomeScreen
 import com.policysafeguard.mobile.ui.screens.ReportScreen
+import com.policysafeguard.mobile.ui.screens.SettingsScreen
 import com.policysafeguard.mobile.ui.theme.PolicySafeguardTheme
 import com.policysafeguard.mobile.ui.theme.PsColors
 
@@ -54,6 +57,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(
+                android.graphics.Color.WHITE,
+                android.graphics.Color.WHITE
+            )
+        )
         handleIncomingIntent(intent)
 
         setContent {
@@ -83,63 +93,89 @@ class MainActivity : ComponentActivity() {
 
                 Box(modifier = Modifier.fillMaxSize()) {
                     val report = state.currentReport
-                    if (report == null) {
-                        HomeScreen(
-                            settings = state.settings,
-                            history = state.history,
-                            accessibilityEnabled = accessibilityOn,
-                            overlayEnabled = overlayOn,
-                            onOpenAccessibilitySettings = {
-                                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                            },
-                            onOpenOverlaySettings = {
-                                startActivity(
-                                    Intent(
-                                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                        Uri.parse("package:$packageName")
+                    when {
+                        showSettings -> {
+                            SettingsScreen(
+                                current = state.settings,
+                                accessibilityEnabled = accessibilityOn,
+                                overlayEnabled = overlayOn,
+                                onBack = { showSettings = false },
+                                onSave = {
+                                    vm.saveSettings(it)
+                                    Toast.makeText(this@MainActivity, "Settings saved", Toast.LENGTH_SHORT).show()
+                                },
+                                onOpenAccessibilitySettings = {
+                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                },
+                                onOpenOverlaySettings = {
+                                    startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:$packageName")
+                                        )
                                     )
-                                )
-                            },
-                            onPasteClick = { showPaste = true },
-                            onUrlClick = { showUrl = true },
-                            onScreenshotClick = { screenshotPicker.launch("image/*") },
-                            onDemoClick = { vm.runDemoLoanPolicy() },
-                            onSettingsClick = { showSettings = true },
-                            onHistoryClick = { vm.openHistoryRecord(it) },
-                            onClearHistory = { vm.clearHistory() }
-                        )
-                    } else {
-                        ReportScreen(
-                            report = report,
-                            previousScore = state.previousScore,
-                            activeTab = state.activeTab,
-                            aiSummary = state.aiSummary,
-                            aiLoading = state.aiLoading,
-                            qaMessages = state.qaMessages,
-                            qaLoading = state.qaLoading,
-                            onBack = { vm.goHome() },
-                            onTabSelected = { vm.selectTab(it) },
-                            onContextChanged = { vm.changeContext(it) },
-                            onGenerateAi = { vm.generateAiSummary() },
-                            onAskQuestion = { vm.askQuestion(it) },
-                            onShareCard = {
-                                ReportCardRenderer.shareReportCard(this@MainActivity, report, state.aiSummary)
-                                    .onFailure {
-                                        Toast.makeText(this@MainActivity, "Share failed: ${it.message}", Toast.LENGTH_SHORT).show()
-                                    }
-                            }
-                        )
+                                }
+                            )
+                        }
+                        report == null -> {
+                            HomeScreen(
+                                settings = state.settings,
+                                history = state.history,
+                                accessibilityEnabled = accessibilityOn,
+                                overlayEnabled = overlayOn,
+                                onOpenAccessibilitySettings = {
+                                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                                },
+                                onOpenOverlaySettings = {
+                                    startActivity(
+                                        Intent(
+                                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            Uri.parse("package:$packageName")
+                                        )
+                                    )
+                                },
+                                onPasteClick = { showPaste = true },
+                                onUrlClick = { showUrl = true },
+                                onScreenshotClick = { screenshotPicker.launch("image/*") },
+                                onDemoClick = { vm.runDemoLoanPolicy() },
+                                onSettingsClick = { showSettings = true },
+                                onHistoryClick = { vm.openHistoryRecord(it) },
+                                onClearHistory = { vm.clearHistory() }
+                            )
+                        }
+                        else -> {
+                            ReportScreen(
+                                report = report,
+                                previousScore = state.previousScore,
+                                activeTab = state.activeTab,
+                                aiSummary = state.aiSummary,
+                                aiLoading = state.aiLoading,
+                                qaMessages = state.qaMessages,
+                                qaLoading = state.qaLoading,
+                                onBack = { vm.goHome() },
+                                onTabSelected = { vm.selectTab(it) },
+                                onContextChanged = { vm.changeContext(it) },
+                                onGenerateAi = { vm.generateAiSummary() },
+                                onAskQuestion = { vm.askQuestion(it) },
+                                onShareCard = {
+                                    ReportCardRenderer.shareReportCard(this@MainActivity, report, state.aiSummary)
+                                        .onFailure {
+                                            Toast.makeText(this@MainActivity, "Share failed: ${it.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                },
+                                onOpenSettings = { showSettings = true }
+                            )
+                        }
                     }
 
-                    // Loading overlay for URL fetch / OCR
                     if (state.busyMessage != null) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.4f)),
+                                .background(Color.Black.copy(alpha = 0.42f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Surface(color = Color.White, shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)) {
+                            Surface(color = Color.White, shape = RoundedCornerShape(16.dp)) {
                                 Column(
                                     modifier = Modifier.padding(24.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
@@ -173,14 +209,6 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
-                if (showSettings) {
-                    SettingsDialog(
-                        current = state.settings,
-                        onDismiss = { showSettings = false },
-                        onSave = { vm.saveSettings(it) }
-                    )
-                }
-
                 if (state.errorMessage != null) {
                     AlertDialog(
                         onDismissRequest = { vm.clearError() },
@@ -204,15 +232,14 @@ class MainActivity : ComponentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
-        // 1. Captured text from Floating Pill / Accessibility Service
         val captured = intent.getStringExtra(EXTRA_CAPTURED_TEXT)
         if (!captured.isNullOrBlank()) {
             val label = intent.getStringExtra(EXTRA_SOURCE_LABEL) ?: "On-Screen Policy"
-            vm.analyzeText(text = captured, label = label)
+            val url = intent.getStringExtra(EXTRA_SOURCE_URL).orEmpty()
+            vm.analyzeText(text = captured, label = label, url = url)
             return
         }
 
-        // 2. Android Share Sheet (URL, text, or screenshot)
         if (intent.action == Intent.ACTION_SEND) {
             val type = intent.type.orEmpty()
             if (type.startsWith("image/")) {
@@ -248,5 +275,6 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val EXTRA_CAPTURED_TEXT = "extra_captured_text"
         const val EXTRA_SOURCE_LABEL = "extra_source_label"
+        const val EXTRA_SOURCE_URL = "extra_source_url"
     }
 }

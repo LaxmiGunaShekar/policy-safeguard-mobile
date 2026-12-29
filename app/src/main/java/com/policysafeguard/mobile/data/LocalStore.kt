@@ -23,7 +23,7 @@ class LocalStore(context: Context) {
         prefs.edit()
             .putString("gemini_api_key", settings.geminiApiKey.trim())
             .putString("gemini_model", settings.geminiModel.trim().ifEmpty { "gemini-3.5-flash-lite" })
-            .putString("backend_url", settings.backendUrl.trim().trimEnd('/'))
+            .putString("backend_url", HybridAiService.normalizeBackendUrl(settings.backendUrl))
             .putBoolean("floating_pill_enabled", settings.floatingPillEnabled)
             .putBoolean("auto_detect_enabled", settings.autoDetectEnabled)
             .apply()

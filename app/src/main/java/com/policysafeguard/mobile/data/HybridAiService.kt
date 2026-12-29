@@ -20,15 +20,18 @@ import java.util.concurrent.TimeUnit
  *  Tier 1: Direct free-tier Google Gemini API (with multi-model fallback chain)
  *  Tier 2: Optional FastAPI backend URL (laptop Wi-Fi IP or cloud deploy)
  *  Tier 3: 100% free, offline On-Device summary & extractive Q&A fallback
+ *
+ * Never swallows Tier 1/2 errors silently — surfaces exact diagnostics so users
+ * always know whether AI ran live or why it fell back to On-Device Mode.
  */
 object HybridAiService {
     private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     private val client = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()
 
-    private val FALLBACK_MODELS = listOf(
+    val AVAILABLE_MODELS = listOf(
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
         "gemini-3.6-flash",
@@ -36,18 +39,65 @@ object HybridAiService {
         "gemini-3.7-flash"
     )
 
+    fun normalizeBackendUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isEmpty()) return ""
+        val withScheme = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            trimmed
+        } else {
+            "http://$trimmed"
+        }
+        return withScheme.removeSuffix("/health").trimEnd('/')
+    }
+
     private fun modelChain(primary: String): List<String> =
-        (listOf(primary.trim()) + FALLBACK_MODELS).filter { it.isNotEmpty() }.distinct()
+        (listOf(primary.trim()) + AVAILABLE_MODELS).filter { it.isNotEmpty() }.distinct()
+
+    /** Quick live check for Settings "Test Gemini Key" button. */
+    suspend fun testGeminiKey(apiKey: String, preferredModel: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val key = apiKey.trim()
+                if (key.isEmpty()) error("Enter a Gemini API key first.")
+                val (reply, model, err) = callGemini("Reply with the single word OK.", key, preferredModel)
+                if (reply != null) {
+                    "Connected · $model"
+                } else {
+                    error(err ?: "Could not reach Gemini API.")
+                }
+            }
+        }
+
+    /** Quick live check for Settings "Test Backend" button. */
+    suspend fun testBackend(rawUrl: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBackendUrl(rawUrl)
+            if (base.isEmpty()) error("Enter a backend URL first (e.g. http://192.168.1.5:8000).")
+            val req = Request.Builder().url("$base/health").get().build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("Backend returned HTTP ${resp.code}.")
+                val body = resp.body?.string().orEmpty()
+                val version = runCatching { JSONObject(body).optString("version", "ok") }.getOrDefault("ok")
+                "Online · v$version ($base)"
+            }
+        }.recoverCatching { ex ->
+            val msg = ex.message.orEmpty()
+            if (msg.startsWith("Enter ") || msg.startsWith("Backend returned")) throw ex
+            throw IllegalStateException("Cannot reach server ($msg). Make sure uvicorn runs with --host 0.0.0.0 --port 8000 and phone is on the same Wi-Fi.")
+        }
+    }
 
     suspend fun summarize(
         text: String,
         report: RiskReport,
         settings: AppSettings
     ): AiSummaryResult = withContext(Dispatchers.IO) {
+        val notes = mutableListOf<String>()
+
         // Tier 1: Direct Gemini API key
         if (settings.geminiApiKey.isNotBlank()) {
             val prompt = buildSummaryPrompt(text, report)
-            val (raw, usedModel) = callGemini(prompt, settings.geminiApiKey, settings.geminiModel)
+            val (raw, usedModel, err) = callGemini(prompt, settings.geminiApiKey, settings.geminiModel)
             if (raw != null) {
                 parseSummaryJson(raw, "gemini", usedModel)?.let { return@withContext it }
                 return@withContext AiSummaryResult(
@@ -57,15 +107,23 @@ object HybridAiService {
                     model = usedModel
                 )
             }
+            if (!err.isNullOrBlank()) notes.add("Gemini: $err")
         }
 
         // Tier 2: Optional FastAPI backend
-        if (settings.backendUrl.isNotBlank()) {
-            callBackendSummary(text, report, settings.backendUrl)?.let { return@withContext it }
+        val baseUrl = normalizeBackendUrl(settings.backendUrl)
+        if (baseUrl.isNotBlank()) {
+            val (backendRes, err) = callBackendSummary(text, report, baseUrl)
+            if (backendRes != null) return@withContext backendRes
+            if (!err.isNullOrBlank()) notes.add("Backend: $err")
         }
 
-        // Tier 3: Honest 100% Offline On-Device Fallback
-        buildOfflineSummary(report)
+        // Tier 3: Honest 100% Offline On-Device Fallback with exact diagnostic reason
+        val reason = when {
+            notes.isNotEmpty() -> notes.joinToString(" | ")
+            else -> "No Gemini API key or FastAPI Backend URL configured in Settings."
+        }
+        buildOfflineSummary(report, reason)
     }
 
     suspend fun ask(
@@ -76,6 +134,8 @@ object HybridAiService {
     ): Pair<String, String> = withContext(Dispatchers.IO) {
         val cleanQ = question.trim()
         if (cleanQ.isEmpty()) return@withContext ("Please enter a question." to "error")
+
+        val notes = mutableListOf<String>()
 
         // Tier 1: Direct Gemini API
         if (settings.geminiApiKey.isNotBlank()) {
@@ -89,17 +149,23 @@ object HybridAiService {
                 POLICY TEXT:
                 ${text.take(28_000)}
             """.trimIndent()
-            val (raw, _) = callGemini(prompt, settings.geminiApiKey, settings.geminiModel)
+            val (raw, _, err) = callGemini(prompt, settings.geminiApiKey, settings.geminiModel)
             if (!raw.isNullOrBlank()) return@withContext (raw to "gemini")
+            if (!err.isNullOrBlank()) notes.add("Gemini: $err")
         }
 
         // Tier 2: Optional FastAPI backend
-        if (settings.backendUrl.isNotBlank()) {
-            callBackendAsk(text, cleanQ, report, settings.backendUrl)?.let { return@withContext it }
+        val baseUrl = normalizeBackendUrl(settings.backendUrl)
+        if (baseUrl.isNotBlank()) {
+            val (ans, err) = callBackendAsk(text, cleanQ, report, baseUrl)
+            if (ans != null) return@withContext (ans to "backend")
+            if (!err.isNullOrBlank()) notes.add("Backend: $err")
         }
 
-        // Tier 3: Offline extractive sentence retrieval
-        buildOfflineAnswer(text, cleanQ) to "on-device"
+        // Tier 3: Offline extractive sentence retrieval + clear note
+        val offline = buildOfflineAnswer(text, cleanQ)
+        val suffix = if (notes.isNotEmpty()) "\n(${notes.joinToString(" | ")})" else ""
+        (offline + suffix) to "on-device"
     }
 
     suspend fun extractTextFromImage(
@@ -143,12 +209,13 @@ object HybridAiService {
                     client.newCall(req).execute().use { resp ->
                         val str = resp.body?.string().orEmpty()
                         if (!resp.isSuccessful) {
-                            lastErr = "HTTP ${resp.code} on $model"
+                            lastErr = friendlyHttpError(resp.code, str, model)
                             return@use null
                         }
                         extractGeminiText(str)
                     }
-                }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return@runCatching it.trim() }
+                }.onFailure { lastErr = it.message ?: "Network error" }
+                    .getOrNull()?.takeIf { it.isNotBlank() }?.let { return@runCatching it.trim() }
             }
             error(lastErr)
         }
@@ -169,7 +236,8 @@ object HybridAiService {
             $flagged
             MISSING STANDARD PROTECTIONS: $missing
 
-            Cross-check the policy text with the findings above. Respond with ONLY valid JSON (no commentary outside JSON):
+            Cross-check the policy text with the findings above. Ignore any rule false positive if the clause is negated or actually protects the user.
+            Respond with ONLY valid JSON (no commentary outside JSON):
             {
               "verdict": "safe" | "caution" | "dangerous",
               "tldr": "3-4 plain-English sentences explaining what the user is agreeing to.",
@@ -183,7 +251,9 @@ object HybridAiService {
         """.trimIndent()
     }
 
-    private fun callGemini(prompt: String, apiKey: String, preferredModel: String): Pair<String?, String> {
+    private data class GeminiCallResult(val text: String?, val model: String, val error: String?)
+
+    private fun callGemini(prompt: String, apiKey: String, preferredModel: String): GeminiCallResult {
         val bodyJson = JSONObject().apply {
             put(
                 "contents",
@@ -195,21 +265,45 @@ object HybridAiService {
                 )
             )
         }
+        var lastError: String? = null
         for (model in modelChain(preferredModel)) {
             val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=${apiKey.trim()}"
             val req = Request.Builder()
                 .url(url)
                 .post(bodyJson.toString().toRequestBody(JSON_MEDIA))
                 .build()
-            val text = runCatching {
+            try {
                 client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    extractGeminiText(resp.body?.string().orEmpty())
+                    val bodyStr = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        lastError = friendlyHttpError(resp.code, bodyStr, model)
+                        // Stop immediately on invalid API key (no point retrying other models)
+                        if (resp.code == 400 && bodyStr.contains("API_KEY_INVALID", true)) {
+                            return GeminiCallResult(null, model, "Invalid Gemini API key.")
+                        }
+                        if (resp.code == 401 || resp.code == 403) {
+                            return GeminiCallResult(null, model, lastError)
+                        }
+                    } else {
+                        val txt = extractGeminiText(bodyStr)
+                        if (!txt.isNullOrBlank()) return GeminiCallResult(txt.trim(), model, null)
+                        lastError = "$model returned an empty response."
+                    }
                 }
-            }.getOrNull()
-            if (!text.isNullOrBlank()) return text.trim() to model
+            } catch (ex: Exception) {
+                lastError = "Network error (${ex.javaClass.simpleName}): check internet connection."
+            }
         }
-        return null to preferredModel
+        return GeminiCallResult(null, preferredModel, lastError ?: "Gemini call failed.")
+    }
+
+    private fun friendlyHttpError(code: Int, body: String, model: String): String = when (code) {
+        400 -> if (body.contains("API_KEY", true)) "Invalid Gemini API key." else "HTTP 400 on $model."
+        401, 403 -> "API key rejected (HTTP $code). Check your key in Google AI Studio."
+        404 -> "Model $model not found."
+        429 -> "Free-tier quota limit reached on $model (HTTP 429)."
+        503 -> "Gemini overloaded right now (HTTP 503)."
+        else -> "HTTP $code on $model."
     }
 
     private fun extractGeminiText(jsonStr: String): String? = runCatching {
@@ -243,64 +337,75 @@ object HybridAiService {
         )
     }.getOrNull()
 
-    private fun callBackendSummary(text: String, report: RiskReport, backendUrl: String): AiSummaryResult? = runCatching {
-        val payload = JSONObject().apply {
-            put("text", text.take(40_000))
-            put("url", report.sourceUrl)
-            put("context_override", report.appContext)
+    private fun callBackendSummary(text: String, report: RiskReport, backendUrl: String): Pair<AiSummaryResult?, String?> {
+        return try {
+            val payload = JSONObject().apply {
+                put("text", text.take(40_000))
+                put("url", report.sourceUrl)
+                put("context_override", report.appContext)
+            }
+            val req = Request.Builder()
+                .url("$backendUrl/ai-summary")
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null to "HTTP ${resp.code}"
+                val o = JSONObject(resp.body?.string().orEmpty())
+                if (o.optString("source") == "unavailable") {
+                    return null to o.optString("error", "AI unavailable on backend.")
+                }
+                AiSummaryResult(
+                    summary = o.optString("summary"),
+                    source = "backend",
+                    verdict = o.optString("verdict", report.riskLevel.key),
+                    topRedFlags = o.optJSONArray("top_red_flags").toStringList(5),
+                    missingProtections = o.optJSONArray("missing_protections").toStringList(4),
+                    goodSigns = o.optJSONArray("good_signs").toStringList(4),
+                    model = o.optString("model")
+                ) to null
+            }
+        } catch (ex: Exception) {
+            null to "Unreachable (${ex.javaClass.simpleName})"
         }
-        val req = Request.Builder()
-            .url("${backendUrl.trimEnd('/')}/ai-summary")
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val o = JSONObject(resp.body?.string().orEmpty())
-            if (o.optString("source") == "unavailable") return null
-            AiSummaryResult(
-                summary = o.optString("summary"),
-                source = "backend",
-                verdict = o.optString("verdict", report.riskLevel.key),
-                topRedFlags = o.optJSONArray("top_red_flags").toStringList(5),
-                missingProtections = o.optJSONArray("missing_protections").toStringList(4),
-                goodSigns = o.optJSONArray("good_signs").toStringList(4),
-                model = o.optString("model")
-            )
-        }
-    }.getOrNull()
+    }
 
     private fun callBackendAsk(
         text: String,
         question: String,
         report: RiskReport,
         backendUrl: String
-    ): Pair<String, String>? = runCatching {
-        val payload = JSONObject().apply {
-            put("text", text.take(40_000))
-            put("question", question)
-            put("url", report.sourceUrl)
-            put("context_override", report.appContext)
+    ): Pair<String?, String?> {
+        return try {
+            val payload = JSONObject().apply {
+                put("text", text.take(40_000))
+                put("question", question)
+                put("url", report.sourceUrl)
+                put("context_override", report.appContext)
+            }
+            val req = Request.Builder()
+                .url("$backendUrl/ask")
+                .post(payload.toString().toRequestBody(JSON_MEDIA))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null to "HTTP ${resp.code}"
+                val o = JSONObject(resp.body?.string().orEmpty())
+                if (o.optString("source") == "unavailable") {
+                    return null to o.optString("error", "AI unavailable on backend.")
+                }
+                o.optString("answer").takeIf { it.isNotBlank() } to null
+            }
+        } catch (ex: Exception) {
+            null to "Unreachable (${ex.javaClass.simpleName})"
         }
-        val req = Request.Builder()
-            .url("${backendUrl.trimEnd('/')}/ask")
-            .post(payload.toString().toRequestBody(JSON_MEDIA))
-            .build()
-        client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return null
-            val o = JSONObject(resp.body?.string().orEmpty())
-            if (o.optString("source") == "unavailable") return null
-            o.optString("answer").takeIf { it.isNotBlank() }?.let { it to "backend" }
-        }
-    }.getOrNull()
+    }
 
-    private fun buildOfflineSummary(report: RiskReport): AiSummaryResult {
+    private fun buildOfflineSummary(report: RiskReport, fallbackReason: String): AiSummaryResult {
         val redCats = report.matches.filter { it.severity == Severity.RED }.map { it.category }.distinct()
         val yellowCats = report.matches.filter { it.severity == Severity.YELLOW }.map { it.category }.distinct()
         val missing = report.complianceChecks.filter { !it.present }.map { it.title }.take(4)
         val present = report.complianceChecks.filter { it.present }.map { it.title }.take(4)
 
         val tldr = buildString {
-            append("On-device summary (offline mode — add a free Gemini key or backend URL in Settings for full AI nuance). ")
             append("For a ${report.contextLabel} service, this policy scores ${report.overallRiskScore}/100 (${report.riskLevel.label.uppercase()}). ")
             if (redCats.isNotEmpty()) {
                 append("Major concerns were flagged in: ${redCats.take(3).joinToString(", ")}. ")
@@ -321,7 +426,8 @@ object HybridAiService {
             topRedFlags = redCats.take(4),
             missingProtections = missing,
             goodSigns = present,
-            model = "42-Rule Local Engine"
+            model = "42-Rule Local Engine",
+            error = fallbackReason
         )
     }
 
@@ -337,14 +443,14 @@ object HybridAiService {
             .distinct()
 
         if (keywords.isEmpty()) {
-            return "On-device search: try asking with specific keywords like 'sell data', 'delete account', 'auto-debit', 'contacts', or 'location'."
+            return "On-device search: try specific keywords like 'sell data', 'delete account', 'auto-debit', 'contacts', or 'location'."
         }
 
         val sentences = text
             .replace(Regex("""\s+"""), " ")
             .split(Regex("""(?<=[.!?])\s+"""))
             .map { it.trim() }
-            .filter { it.length in 25..400 }
+            .filter { it.length in 25..420 }
 
         val ranked = sentences
             .map { s ->
@@ -357,9 +463,9 @@ object HybridAiService {
             .take(2)
 
         return if (ranked.isEmpty()) {
-            "On-device search: no sentence matched those keywords directly. Add a free Gemini key in Settings for full semantic Q&A."
+            "On-device search: no sentence matched those keywords directly. Configure Gemini or FastAPI in Settings for semantic Q&A."
         } else {
-            "Closest policy excerpts (on-device mode): " + ranked.joinToString(" | ") { "\"${it.first}\"" }
+            "Closest policy excerpts:\n" + ranked.joinToString("\n\n") { "• \"${it.first}\"" }
         }
     }
 

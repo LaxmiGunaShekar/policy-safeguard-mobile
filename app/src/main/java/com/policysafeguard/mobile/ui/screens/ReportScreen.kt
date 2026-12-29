@@ -17,8 +17,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,6 +66,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -92,7 +97,8 @@ fun ReportScreen(
     onContextChanged: (String) -> Unit,
     onGenerateAi: () -> Unit,
     onAskQuestion: (String) -> Unit,
-    onShareCard: () -> Unit
+    onShareCard: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val groups = remember(report.matches) { RiskEngine.groupMatches(report.matches) }
     val passed = report.complianceChecks.count { it.present }
@@ -105,12 +111,13 @@ fun ReportScreen(
     )
 
     Column(modifier = Modifier.fillMaxSize().background(PsColors.SurfaceBg)) {
-        // Obsidian Header
+        // Obsidian Header with proper status bar inset
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Brush.linearGradient(listOf(PsColors.Obsidian, PsColors.DeepIndigo)))
-                .padding(horizontal = 8.dp, vertical = 12.dp),
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -186,7 +193,8 @@ fun ReportScreen(
                 report = report,
                 aiSummary = aiSummary,
                 aiLoading = aiLoading,
-                onGenerate = onGenerateAi
+                onGenerate = onGenerateAi,
+                onOpenSettings = onOpenSettings
             )
             3 -> AskTab(
                 messages = qaMessages,
@@ -470,8 +478,8 @@ private fun ClausesTab(groups: List<GroupedClause>) {
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = Modifier.fillMaxSize()
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.fillMaxSize().navigationBarsPadding()
     ) {
         item {
             OutlinedTextField(
@@ -593,14 +601,41 @@ private fun ClauseCard(group: GroupedClause) {
                                 }
                             }
                         }
-                        group.snippets.forEach { (ctx, _) ->
+                        val markBg = when (group.severity) {
+                            Severity.RED -> Color(0xFFFEE2E2)
+                            Severity.YELLOW -> Color(0xFFFEF3C7)
+                            Severity.GREEN -> Color(0xFFD1FAE5)
+                        }
+                        val markFg = when (group.severity) {
+                            Severity.RED -> Color(0xFF991B1B)
+                            Severity.YELLOW -> Color(0xFF92400E)
+                            Severity.GREEN -> Color(0xFF065F46)
+                        }
+                        group.snippets.forEach { (ctx, matched) ->
+                            val highlighted = remember(ctx, matched, group.severity) {
+                                buildAnnotatedString {
+                                    append(ctx)
+                                    val idx = if (matched.isNotBlank()) ctx.indexOf(matched, ignoreCase = true) else -1
+                                    if (idx >= 0) {
+                                        addStyle(
+                                            SpanStyle(
+                                                background = markBg,
+                                                color = markFg,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            idx,
+                                            (idx + matched.length).coerceAtMost(ctx.length)
+                                        )
+                                    }
+                                }
+                            }
                             Surface(
                                 color = Color(0xFFF8FAFC),
                                 border = BorderStroke(1.dp, PsColors.Border),
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Text(ctx, fontSize = 11.5.sp, color = PsColors.TextSecondary, lineHeight = 17.sp, modifier = Modifier.padding(10.dp))
+                                Text(highlighted, fontSize = 12.sp, color = PsColors.TextSecondary, lineHeight = 18.sp, modifier = Modifier.padding(11.dp))
                             }
                         }
                     }
@@ -615,12 +650,13 @@ private fun AiLawyerTab(
     report: RiskReport,
     aiSummary: AiSummaryResult?,
     aiLoading: Boolean,
-    onGenerate: () -> Unit
+    onGenerate: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-        modifier = Modifier.fillMaxSize()
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+        modifier = Modifier.fillMaxSize().navigationBarsPadding()
     ) {
         item {
             Card(
@@ -690,6 +726,31 @@ private fun AiLawyerTab(
                         BulletSection("TOP RED FLAGS", aiSummary.topRedFlags, PsColors.DangerBg, PsColors.DangerDark)
                         BulletSection("MISSING PROTECTIONS", aiSummary.missingProtections, PsColors.CautionBg, PsColors.CautionDark)
                         BulletSection("GOOD SIGNS", aiSummary.goodSigns, PsColors.SafeBg, PsColors.SafeDark)
+
+                        if (aiSummary.source == "on-device" && !aiSummary.error.isNullOrBlank()) {
+                            Surface(
+                                color = PsColors.CautionBg,
+                                border = BorderStroke(1.dp, PsColors.CautionBorder),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "Offline fallback reason: ${aiSummary.error}",
+                                        fontSize = 11.5.sp,
+                                        color = PsColors.CautionDark,
+                                        lineHeight = 16.sp
+                                    )
+                                    OutlinedButton(
+                                        onClick = onOpenSettings,
+                                        shape = RoundedCornerShape(8.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Configure AI in Settings", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -725,7 +786,13 @@ private fun AskTab(
         "Can they contact my family?"
     )
 
-    Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .imePadding()
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             suggestions.forEach { s ->
                 FilterChip(
@@ -836,8 +903,8 @@ private fun ChecklistTab(report: RiskReport) {
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(9.dp),
-        modifier = Modifier.fillMaxSize()
+        verticalArrangement = Arrangement.spacedBy(11.dp),
+        modifier = Modifier.fillMaxSize().navigationBarsPadding()
     ) {
         item {
             Card(

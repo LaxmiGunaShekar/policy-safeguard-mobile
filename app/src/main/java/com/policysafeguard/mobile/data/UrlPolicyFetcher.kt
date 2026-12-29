@@ -54,7 +54,7 @@ object UrlPolicyFetcher {
     private fun htmlToPlainText(html: String): String {
         var s = html
         // Remove non-content blocks
-        val stripTags = listOf("script", "style", "noscript", "svg", "nav", "header", "footer", "aside")
+        val stripTags = listOf("script", "style", "noscript", "svg", "nav", "header", "footer", "aside", "button", "form", "select")
         for (tag in stripTags) {
             s = s.replace(
                 Regex("""<$tag\b[^>]*>.*?</$tag>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)),
