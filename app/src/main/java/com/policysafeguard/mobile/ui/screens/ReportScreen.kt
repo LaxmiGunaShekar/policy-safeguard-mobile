@@ -712,14 +712,41 @@ private fun AiLawyerTab(
                             "backend" -> "FASTAPI BACKEND AI"
                             else -> "ON-DEVICE MODE (OFFLINE)"
                         }
-                        Surface(color = PsColors.IndigoSoft, shape = RoundedCornerShape(999.dp)) {
-                            Text(
-                                sourceLabel,
-                                color = PsColors.Indigo,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(color = PsColors.IndigoSoft, shape = RoundedCornerShape(999.dp)) {
+                                Text(
+                                    sourceLabel,
+                                    color = PsColors.Indigo,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                )
+                            }
+                            if (aiSummary.verdict in setOf("safe", "caution", "dangerous")) {
+                                val vBg = when (aiSummary.verdict) {
+                                    "safe" -> PsColors.SafeBg
+                                    "caution" -> PsColors.CautionBg
+                                    else -> PsColors.DangerBg
+                                }
+                                val vFg = when (aiSummary.verdict) {
+                                    "safe" -> PsColors.SafeDark
+                                    "caution" -> PsColors.CautionDark
+                                    else -> PsColors.DangerDark
+                                }
+                                Surface(color = vBg, shape = RoundedCornerShape(999.dp)) {
+                                    Text(
+                                        aiSummary.verdict.uppercase(),
+                                        color = vFg,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
                         }
                         Text(aiSummary.summary, fontSize = 13.5.sp, color = PsColors.TextPrimary, lineHeight = 20.sp)
 

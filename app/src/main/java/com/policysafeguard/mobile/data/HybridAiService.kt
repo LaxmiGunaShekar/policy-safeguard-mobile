@@ -94,14 +94,15 @@ object HybridAiService {
     ): AiSummaryResult = withContext(Dispatchers.IO) {
         val notes = mutableListOf<String>()
 
-        // Tier 1: Direct Gemini API key
+        // Tier 1: Direct Gemini API key (request structured JSON mode directly!)
         if (settings.geminiApiKey.isNotBlank()) {
             val prompt = buildSummaryPrompt(text, report)
-            val (raw, usedModel, err) = callGemini(prompt, settings.geminiApiKey, settings.geminiModel)
+            val (raw, usedModel, err) = callGemini(prompt, settings.geminiApiKey, settings.geminiModel, jsonMode = true)
             if (raw != null) {
                 parseSummaryJson(raw, "gemini", usedModel)?.let { return@withContext it }
+                val cleanText = stripJsonOrFallback(raw, report)
                 return@withContext AiSummaryResult(
-                    summary = raw,
+                    summary = cleanText,
                     source = "gemini",
                     verdict = report.riskLevel.key,
                     model = usedModel
@@ -253,7 +254,12 @@ object HybridAiService {
 
     private data class GeminiCallResult(val text: String?, val model: String, val error: String?)
 
-    private fun callGemini(prompt: String, apiKey: String, preferredModel: String): GeminiCallResult {
+    private fun callGemini(
+        prompt: String,
+        apiKey: String,
+        preferredModel: String,
+        jsonMode: Boolean = false
+    ): GeminiCallResult {
         val bodyJson = JSONObject().apply {
             put(
                 "contents",
@@ -264,6 +270,15 @@ object HybridAiService {
                     )
                 )
             )
+            if (jsonMode) {
+                put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("responseMimeType", "application/json")
+                        .put("temperature", 0.2)
+                        .put("maxOutputTokens", 1200)
+                )
+            }
         }
         var lastError: String? = null
         for (model in modelChain(preferredModel)) {
@@ -317,25 +332,82 @@ object HybridAiService {
         parts.getJSONObject(0).optString("text", "").takeIf { it.isNotBlank() }
     }.getOrNull()
 
-    private fun parseSummaryJson(raw: String, source: String, model: String): AiSummaryResult? = runCatching {
-        val cleaned = Regex("""```(?:json)?\s*(\{.*})\s*```""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
-            .find(raw)?.groupValues?.get(1)
-            ?: Regex("""\{.*}""", RegexOption.DOT_MATCHES_ALL).find(raw)?.value
-            ?: return null
-        val o = JSONObject(cleaned)
-        val verdict = o.optString("verdict", "caution").lowercase().let {
-            if (it in setOf("safe", "caution", "dangerous")) it else "caution"
+    internal fun parseSummaryJson(raw: String, source: String, model: String): AiSummaryResult? {
+        val stripped = raw.trim()
+            .replace(Regex("""^```(?:json)?\s*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*```$"""), "")
+            .trim()
+        val firstBrace = stripped.indexOf('{')
+        val lastBrace = stripped.lastIndexOf('}')
+        val candidate = if (firstBrace >= 0 && lastBrace > firstBrace) {
+            stripped.substring(firstBrace, lastBrace + 1)
+                .replace(Regex(""",\s*([}\]])"""), "$1")
+        } else {
+            stripped
         }
-        AiSummaryResult(
-            summary = o.optString("tldr").ifBlank { raw },
+
+        // Primary strict JSON parse
+        val strict = runCatching {
+            val o = JSONObject(candidate)
+            val verdict = o.optString("verdict", "caution").lowercase().let {
+                if (it in setOf("safe", "caution", "dangerous")) it else "caution"
+            }
+            val tldr = o.optString("tldr").trim()
+            if (tldr.isEmpty()) return@runCatching null
+            AiSummaryResult(
+                summary = tldr,
+                source = source,
+                verdict = verdict,
+                topRedFlags = o.optJSONArray("top_red_flags").toStringList(5),
+                missingProtections = o.optJSONArray("missing_protections").toStringList(4),
+                goodSigns = o.optJSONArray("good_signs").toStringList(4),
+                model = model
+            )
+        }.getOrNull()
+        if (strict != null) return strict
+
+        // Resilient field-by-field recovery (handles truncated or slightly malformed JSON)
+        val tldrMatch = Regex(""""tldr"\s*:\s*"((?:\\.|[^"\\])*)"""").find(stripped)
+            ?: return null
+        val tldrText = tldrMatch.groupValues[1]
+            .replace("\\\"", "\"")
+            .replace("\\n", " ")
+            .replace("\\\\", "\\")
+            .trim()
+        if (tldrText.isEmpty()) return null
+
+        val verdictMatch = Regex(""""verdict"\s*:\s*"(safe|caution|dangerous)"""", RegexOption.IGNORE_CASE)
+            .find(stripped)?.groupValues?.get(1)?.lowercase() ?: "caution"
+
+        fun extractArrayItems(fieldName: String): List<String> {
+            val block = Regex(""""$fieldName"\s*:\s*\[([^\]]*)\]?""", RegexOption.DOT_MATCHES_ALL)
+                .find(stripped)?.groupValues?.get(1) ?: return emptyList()
+            return Regex(""""((?:\\.|[^"\\])*)"""").findAll(block)
+                .map { it.groupValues[1].replace("\\\"", "\"").trim() }
+                .filter { it.isNotEmpty() }
+                .take(5)
+                .toList()
+        }
+
+        return AiSummaryResult(
+            summary = tldrText,
             source = source,
-            verdict = verdict,
-            topRedFlags = o.optJSONArray("top_red_flags").toStringList(5),
-            missingProtections = o.optJSONArray("missing_protections").toStringList(4),
-            goodSigns = o.optJSONArray("good_signs").toStringList(4),
+            verdict = verdictMatch,
+            topRedFlags = extractArrayItems("top_red_flags"),
+            missingProtections = extractArrayItems("missing_protections"),
+            goodSigns = extractArrayItems("good_signs"),
             model = model
         )
-    }.getOrNull()
+    }
+
+    private fun stripJsonOrFallback(raw: String, report: RiskReport): String {
+        val t = raw.trim()
+        // Never dump raw JSON braces to the user
+        if (t.startsWith("```") || (t.startsWith("{") && t.contains("\"tldr\""))) {
+            return report.summary
+        }
+        return t
+    }
 
     private fun callBackendSummary(text: String, report: RiskReport, backendUrl: String): Pair<AiSummaryResult?, String?> {
         return try {

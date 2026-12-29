@@ -91,4 +91,35 @@ class RiskEngineTest {
         val report = RiskEngine.analyze(text)
         assertTrue(report.matches.none { it.ruleId == "TERM_001" })
     }
+
+    @Test
+    fun parsesFencedAndTruncatedGeminiJson() {
+        val fenced = """
+            ```json
+            {
+              "verdict": "dangerous",
+              "tldr": "By using this lending app, you grant SMS and contacts access.",
+              "top_red_flags": ["Reads SMS", "Tracks location"],
+              "missing_protections": ["No opt-out"],
+              "good_signs": ["Uses encryption"]
+            }
+            ```
+        """.trimIndent()
+        val parsed = com.policysafeguard.mobile.data.HybridAiService.parseSummaryJson(fenced, "gemini", "gemini-3.5-flash-lite")
+        assertEquals("dangerous", parsed?.verdict)
+        assertEquals("By using this lending app, you grant SMS and contacts access.", parsed?.summary)
+        assertEquals(2, parsed?.topRedFlags?.size)
+
+        val truncated = """
+            ```json
+            {
+              "verdict": "caution",
+              "tldr": "This app shares anonymized usage metrics.",
+              "top_red_flags": ["Tracks location",
+        """.trimIndent()
+        val recovered = com.policysafeguard.mobile.data.HybridAiService.parseSummaryJson(truncated, "gemini", "gemini-3.5-flash-lite")
+        assertEquals("caution", recovered?.verdict)
+        assertEquals("This app shares anonymized usage metrics.", recovered?.summary)
+        assertEquals(1, recovered?.topRedFlags?.size)
+    }
 }
