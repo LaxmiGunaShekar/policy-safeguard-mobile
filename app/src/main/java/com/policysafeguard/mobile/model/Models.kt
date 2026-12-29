@@ -113,10 +113,22 @@ data class ScanRecord(
     val policyText: String = ""
 )
 
+enum class AppLanguage(val code: String, val englishName: String, val nativeLabel: String) {
+    ENGLISH("en", "English", "English"),
+    TELUGU("te", "Telugu", "తెలుగు"),
+    HINDI("hi", "Hindi", "हिन्दी");
+
+    companion object {
+        fun fromCode(code: String?): AppLanguage =
+            entries.firstOrNull { it.code.equals(code, ignoreCase = true) } ?: ENGLISH
+    }
+}
+
 data class AppSettings(
     val geminiApiKey: String = "",
     val geminiModel: String = "gemini-3.5-flash-lite",
     val backendUrl: String = "",
+    val responseLanguage: String = "en",
     val floatingPillEnabled: Boolean = true,
     val autoDetectEnabled: Boolean = true
 )

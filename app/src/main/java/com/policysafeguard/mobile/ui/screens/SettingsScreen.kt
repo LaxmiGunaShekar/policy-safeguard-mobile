@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.OfflineBolt
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.policysafeguard.mobile.data.HybridAiService
+import com.policysafeguard.mobile.model.AppLanguage
 import com.policysafeguard.mobile.model.AppSettings
 import com.policysafeguard.mobile.ui.theme.PsColors
 import kotlinx.coroutines.launch
@@ -81,6 +83,7 @@ fun SettingsScreen(
     var showKey by remember { mutableStateOf(false) }
     var model by remember(current) { mutableStateOf(current.geminiModel) }
     var backendUrl by remember(current) { mutableStateOf(current.backendUrl) }
+    var responseLanguage by remember(current) { mutableStateOf(current.responseLanguage) }
     var autoDetect by remember(current) { mutableStateOf(current.autoDetectEnabled) }
     var floatingPill by remember(current) { mutableStateOf(current.floatingPillEnabled) }
 
@@ -155,6 +158,44 @@ fun SettingsScreen(
                             Text(tierTitle, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = PsColors.DeepIndigo)
                             Spacer(Modifier.height(3.dp))
                             Text(tierSub, fontSize = 12.sp, color = Color(0xFF3730A3), lineHeight = 17.sp)
+                        }
+                    }
+                }
+            }
+
+            // Response Language Card (English / Telugu / Hindi)
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, PsColors.Border)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.Translate, contentDescription = null, tint = PsColors.Indigo, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text("AI Explanation Language", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                                Text("Friendly, everyday explanation — not word-for-word translation", fontSize = 11.sp, color = PsColors.TextMuted)
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AppLanguage.entries.forEach { lang ->
+                                FilterChip(
+                                    selected = responseLanguage == lang.code,
+                                    onClick = { responseLanguage = lang.code },
+                                    label = {
+                                        Text(
+                                            if (lang == AppLanguage.ENGLISH) lang.nativeLabel else "${lang.nativeLabel} (${lang.englishName})",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = if (responseLanguage == lang.code) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -394,6 +435,12 @@ fun SettingsScreen(
                                 Text(if (overlayEnabled) "Overlay: ON" else "Enable Overlay", fontSize = 11.5.sp)
                             }
                         }
+                        Text(
+                            "Tip: For banking/protected apps that block screen reading, swipe down Quick Settings → tap 'Scan Policy' tile (add it via the pencil edit icon), or share a screenshot to Policy Safeguard for OCR!",
+                            fontSize = 11.sp,
+                            color = PsColors.TextMuted,
+                            lineHeight = 16.sp
+                        )
                     }
                 }
             }
@@ -420,6 +467,7 @@ fun SettingsScreen(
                                 geminiApiKey = apiKey,
                                 geminiModel = model,
                                 backendUrl = backendUrl,
+                                responseLanguage = responseLanguage,
                                 autoDetectEnabled = autoDetect,
                                 floatingPillEnabled = floatingPill
                             )

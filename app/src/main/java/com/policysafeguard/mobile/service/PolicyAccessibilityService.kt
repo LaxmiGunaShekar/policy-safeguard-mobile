@@ -10,23 +10,35 @@ import com.policysafeguard.mobile.MainActivity
 import com.policysafeguard.mobile.PolicySafeguardApp
 
 /**
- * Monitors active screen text across Android apps & browsers.
- * Filters browser chrome/navigation noise, captures the browser URL when
- * available (for desktop-parity Context Profiler detection), and shows the
- * floating Policy Safeguard pill when a policy screen is detected.
+ * Monitors active screen text across ALL Android apps, modals, bottom sheets,
+ * WebViews, and browsers.
+ *
+ * Robustness upgrades:
+ *  1. Scans ALL interactive windows (not just rootInActiveWindow) to catch popup Terms dialogs.
+ *  2. Uses a 450ms trailing debounce instead of dropping late WebView render events.
+ *  3. Uses flagIncludeNotImportantViews (configured in XML) for React Native / Flutter / WebViews.
+ *  4. Broadened fintech/app consent keywords + smarter thresholds.
+ *  5. Supports manual on-demand scanning from the Quick Settings Tile ("Scan Policy").
  */
 class PolicyAccessibilityService : AccessibilityService() {
 
     private var overlay: FloatingPillOverlay? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingScanRunnable: Runnable? = null
     private var lastExtractedText: String = ""
     private var lastCapturedUrl: String = ""
     private var lastSourcePackage: String = ""
     private var dismissedForPackage: String = ""
-    private var lastCheckTime = 0L
 
-    private val policySignalRegex = Regex(
-        """\b(?:privacy\s+policy|terms\s+of\s+(?:service|use)|terms\s+and\s+conditions|data\s+retention|third[\s-]?party|personal\s+(?:data|information)|we\s+(?:collect|share|sell))\b""",
+    // Strong title/heading signals — even 1 + 15 words should trigger the pill inside apps
+    private val strongTitleRegex = Regex(
+        """\b(?:privacy\s+policy|terms\s+of\s+(?:service|use)|terms\s*(?:&|and)\s*conditions|user\s+agreement|data\s+policy|loan\s+agreement|key\s+facts\s+statement|privacy\s+notice)\b""",
+        RegexOption.IGNORE_CASE
+    )
+
+    // Broader in-app / fintech consent signals
+    private val generalSignalRegex = Regex(
+        """\b(?:terms|consent|permissions?|third[\s-]?part(?:y|ies)|personal\s+(?:data|information)|data\s+(?:retention|sharing|usage|collection)|we\s+(?:collect|share|sell|use)|credit\s+bureau|kyc|grievance|disclosures?|refund|arbitration|auto[\s-]?debit|sms\s+access|contact\s+list|i\s+agree|agree\s*(?:&|and)\s*continue|by\s+continuing)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -39,6 +51,7 @@ class PolicyAccessibilityService : AccessibilityService() {
 
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         overlay = FloatingPillOverlay(
             context = this,
             onScanClick = { launchAnalyzerWithCapturedText() },
@@ -48,46 +61,104 @@ class PolicyAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event == null) return
-        val now = System.currentTimeMillis()
-        if (now - lastCheckTime < 750L) return
-        lastCheckTime = now
-
         val pkg = event.packageName?.toString().orEmpty()
         if (pkg.isEmpty() || pkg == packageName || pkg.contains("systemui") || pkg.contains("launcher")) {
             return
         }
 
+        // Trailing 450ms debounce: waits for slow in-app WebViews / dialogs to finish rendering
+        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
+        val runnable = Runnable { inspectCurrentWindows(pkg) }
+        pendingScanRunnable = runnable
+        mainHandler.postDelayed(runnable, 450L)
+    }
+
+    private fun inspectCurrentWindows(activePkg: String) {
         val settings = (application as? PolicySafeguardApp)?.store?.loadSettings() ?: return
         if (!settings.autoDetectEnabled || !settings.floatingPillEnabled) {
-            mainHandler.post { overlay?.hide() }
+            overlay?.hide()
             return
         }
 
-        if (pkg != lastSourcePackage) {
+        if (activePkg != lastSourcePackage) {
             dismissedForPackage = ""
         }
 
-        val root = rootInActiveWindow ?: return
-        val parts = mutableListOf<String>()
-        var detectedUrl = ""
-        val urlHolder = arrayOf("")
-        collectText(root, parts, urlHolder, 0)
-        detectedUrl = urlHolder[0]
+        val (screenText, detectedUrl, sourcePkg) = captureAllWindows(activePkg)
+        if (screenText.isBlank()) return
 
-        val screenText = parts.joinToString("\n").trim()
-        val signalHits = policySignalRegex.findAll(screenText).take(3).count()
+        val strongHits = strongTitleRegex.findAll(screenText).take(2).count()
+        val generalHits = generalSignalRegex.findAll(screenText).take(4).count()
         val wordCount = screenText.split(Regex("""\s+""")).count { it.isNotBlank() }
 
-        if (signalHits >= 2 && wordCount >= 35) {
+        val shouldTrigger =
+            (strongHits >= 1 && wordCount >= 15) ||
+                (generalHits >= 2 && wordCount >= 22)
+
+        if (shouldTrigger) {
             lastExtractedText = screenText.take(45_000)
             lastCapturedUrl = detectedUrl
-            lastSourcePackage = pkg
-            if (dismissedForPackage != pkg) {
-                mainHandler.post { overlay?.show("Analyze Policy") }
+            lastSourcePackage = sourcePkg.ifBlank { activePkg }
+            if (dismissedForPackage != lastSourcePackage) {
+                overlay?.show("Analyze Policy")
             }
-        } else if (pkg == lastSourcePackage && signalHits == 0 && wordCount > 15) {
-            mainHandler.post { overlay?.hide() }
+        } else if (activePkg == lastSourcePackage && strongHits == 0 && generalHits == 0 && wordCount > 12) {
+            overlay?.hide()
         }
+    }
+
+    /** Called by the Quick Settings Tile ("Scan Policy") for instant manual capture on ANY app. */
+    fun triggerManualScan(): Boolean {
+        val (screenText, detectedUrl, sourcePkg) = captureAllWindows(lastSourcePackage)
+        if (screenText.isBlank()) return false
+        lastExtractedText = screenText.take(45_000)
+        lastCapturedUrl = detectedUrl
+        if (sourcePkg.isNotBlank()) lastSourcePackage = sourcePkg
+        launchAnalyzerWithCapturedText()
+        return true
+    }
+
+    private data class ScreenCapture(val text: String, val url: String, val pkg: String)
+
+    private fun captureAllWindows(fallbackPkg: String): ScreenCapture {
+        val parts = mutableListOf<String>()
+        val urlHolder = arrayOf("")
+        var bestPkg = fallbackPkg
+
+        // Gather root nodes across ALL interactive windows (catches popup modals, bottom sheets, WebViews)
+        val roots = mutableListOf<AccessibilityNodeInfo>()
+        runCatching {
+            val allWindows = windows
+            if (!allWindows.isNullOrEmpty()) {
+                for (win in allWindows) {
+                    val r = win.root ?: continue
+                    val p = r.packageName?.toString().orEmpty()
+                    if (p == packageName || p.contains("systemui") || p.contains("inputmethod")) continue
+                    if (p.isNotEmpty() && bestPkg.isEmpty()) bestPkg = p
+                    roots.add(r)
+                }
+            }
+        }
+
+        if (roots.isEmpty()) {
+            rootInActiveWindow?.let { r ->
+                val p = r.packageName?.toString().orEmpty()
+                if (p != packageName && !p.contains("systemui")) {
+                    roots.add(r)
+                    if (p.isNotEmpty()) bestPkg = p
+                }
+            }
+        }
+
+        for (root in roots) {
+            collectText(root, parts, urlHolder, 0)
+        }
+
+        return ScreenCapture(
+            text = parts.joinToString("\n").trim(),
+            url = urlHolder[0],
+            pkg = bestPkg
+        )
     }
 
     private fun collectText(
@@ -96,11 +167,13 @@ class PolicyAccessibilityService : AccessibilityService() {
         urlHolder: Array<String>,
         depth: Int
     ) {
-        if (node == null || depth > 24 || parts.size > 800) return
+        if (node == null || depth > 28 || parts.size > 1000) return
 
-        // Capture Chrome / browser address bar URL for Context Profiler parity
+        // Capture browser URL bar when present for Context Profiler parity
         val viewId = node.viewIdResourceName.orEmpty()
-        if (urlHolder[0].isEmpty() && (viewId.endsWith("url_bar") || viewId.endsWith("mozac_browser_toolbar_url_view"))) {
+        if (urlHolder[0].isEmpty() &&
+            (viewId.endsWith("url_bar") || viewId.endsWith("mozac_browser_toolbar_url_view"))
+        ) {
             val u = node.text?.toString()?.trim().orEmpty()
             if (u.contains('.')) {
                 urlHolder[0] = if (u.startsWith("http")) u else "https://$u"
@@ -109,7 +182,7 @@ class PolicyAccessibilityService : AccessibilityService() {
         }
 
         val txt = node.text?.toString()?.trim()
-            ?: node.contentDescription?.toString()?.trim()?.takeIf { it.length >= 16 }
+            ?: node.contentDescription?.toString()?.trim()?.takeIf { it.length >= 14 }
 
         if (!txt.isNullOrEmpty() && txt.length >= 3) {
             val low = txt.lowercase()
@@ -128,11 +201,7 @@ class PolicyAccessibilityService : AccessibilityService() {
 
     private fun launchAnalyzerWithCapturedText() {
         val captured = lastExtractedText.ifBlank {
-            val parts = mutableListOf<String>()
-            val u = arrayOf("")
-            collectText(rootInActiveWindow, parts, u, 0)
-            if (lastCapturedUrl.isEmpty()) lastCapturedUrl = u[0]
-            parts.joinToString("\n").trim()
+            captureAllWindows(lastSourcePackage).text
         }
         if (captured.isBlank()) return
 
@@ -140,7 +209,9 @@ class PolicyAccessibilityService : AccessibilityService() {
         val appLabel = runCatching {
             val info = packageManager.getApplicationInfo(lastSourcePackage, 0)
             packageManager.getApplicationLabel(info).toString()
-        }.getOrDefault(lastSourcePackage.substringAfterLast('.').replaceFirstChar { it.uppercase() })
+        }.getOrDefault(
+            lastSourcePackage.substringAfterLast('.').replaceFirstChar { it.uppercase() }.ifBlank { "App" }
+        )
 
         val intent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -152,11 +223,20 @@ class PolicyAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
+        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
         mainHandler.post { overlay?.hide() }
     }
 
     override fun onDestroy() {
+        pendingScanRunnable?.let { mainHandler.removeCallbacks(it) }
         mainHandler.post { overlay?.hide() }
+        if (instance === this) instance = null
         super.onDestroy()
+    }
+
+    companion object {
+        @Volatile
+        var instance: PolicyAccessibilityService? = null
+            private set
     }
 }

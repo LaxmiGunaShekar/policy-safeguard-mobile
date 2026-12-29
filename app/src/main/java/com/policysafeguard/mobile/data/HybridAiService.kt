@@ -2,6 +2,7 @@ package com.policysafeguard.mobile.data
 
 import android.util.Base64
 import com.policysafeguard.mobile.model.AiSummaryResult
+import com.policysafeguard.mobile.model.AppLanguage
 import com.policysafeguard.mobile.model.AppSettings
 import com.policysafeguard.mobile.model.RiskReport
 import com.policysafeguard.mobile.model.Severity
@@ -96,7 +97,8 @@ object HybridAiService {
 
         // Tier 1: Direct Gemini API key (request structured JSON mode directly!)
         if (settings.geminiApiKey.isNotBlank()) {
-            val prompt = buildSummaryPrompt(text, report)
+            val lang = AppLanguage.fromCode(settings.responseLanguage)
+            val prompt = buildSummaryPrompt(text, report, lang)
             val (raw, usedModel, err) = callGemini(prompt, settings.geminiApiKey, settings.geminiModel, jsonMode = true)
             if (raw != null) {
                 parseSummaryJson(raw, "gemini", usedModel)?.let { return@withContext it }
@@ -140,13 +142,22 @@ object HybridAiService {
 
         // Tier 1: Direct Gemini API
         if (settings.geminiApiKey.isNotBlank()) {
+            val lang = AppLanguage.fromCode(settings.responseLanguage)
+            val langInstruction = languageInstruction(lang)
             val prompt = """
-                You are a concise privacy lawyer assistant. Answer strictly from the policy text below.
+                You are a warm, smart, trustworthy friend helping an everyday non-technical person understand a Privacy Policy / Terms page.
                 App Context: ${report.contextLabel}
-                Rules:
-                - 2-4 plain sentences, no markdown formatting.
-                - If the policy does not specify, say "The policy does not clearly specify this."
-                QUESTION: $cleanQ
+
+                HOW TO SPEAK:
+                - Explain clearly in simple, friendly everyday language — NOT like a stiff corporate lawyer or robot.
+                - Avoid heavy legal/tech jargon; if you mention a term (like "arbitration" or "biometric" or "third-party broker"), immediately explain what it actually means for the user's phone, privacy, or money.
+                - Be honest and balanced: reassure them when something is normal/safe, warn them kindly when something feels risky.
+                - Answer in 2-5 short, easy-to-read plain sentences (no markdown formatting).
+                - If the policy does NOT mention it, say honestly that the policy doesn't clearly explain this (in the requested language).
+
+                $langInstruction
+
+                USER QUESTION: $cleanQ
                 POLICY TEXT:
                 ${text.take(28_000)}
             """.trimIndent()
@@ -222,7 +233,19 @@ object HybridAiService {
         }
     }
 
-    private fun buildSummaryPrompt(text: String, report: RiskReport): String {
+    private fun languageInstruction(lang: AppLanguage): String = when (lang) {
+        AppLanguage.ENGLISH -> "LANGUAGE: Write in clear, natural, everyday English."
+        AppLanguage.TELUGU -> """
+            LANGUAGE: Write the ENTIRE explanation (tldr and all bullet points) in natural, everyday Telugu (తెలుగు script).
+            CRITICAL: Do NOT do a stiff word-for-word translation! Explain the meaning warmly and naturally as a fluent Telugu speaker would explain it to their family or friend (keep brand names like SMS, OTP, GPS, KYC if commonly used in Telugu conversation).
+        """.trimIndent()
+        AppLanguage.HINDI -> """
+            LANGUAGE: Write the ENTIRE explanation (tldr and all bullet points) in natural, everyday Hindi (देवनागरी script).
+            CRITICAL: Do NOT do a stiff word-for-word translation! Explain the meaning warmly and naturally as a fluent Hindi speaker would explain it to their family or friend (keep common everyday words like SMS, OTP, GPS, KYC if helpful).
+        """.trimIndent()
+    }
+
+    private fun buildSummaryPrompt(text: String, report: RiskReport, lang: AppLanguage): String {
         val flagged = report.matches.take(14).joinToString("\n") {
             "- [${it.severity.key.uppercase()}] ${it.category}: \"${it.matchedText}\""
         }.ifBlank { "None flagged by rules." }
@@ -230,21 +253,29 @@ object HybridAiService {
             .ifBlank { "None missing." }
 
         return """
-            You are an expert privacy lawyer and consumer advocate reviewing a Privacy Policy / Terms of Service.
+            You are a warm, smart, trustworthy friend explaining a Privacy Policy / Terms of Service to an everyday person who does NOT understand legal or tech language.
             APP CONTEXT: ${report.contextLabel}
             RULE-ENGINE RISK SCORE: ${report.overallRiskScore}/100
             RULE-ENGINE FLAGGED CLAUSES:
             $flagged
             MISSING STANDARD PROTECTIONS: $missing
 
-            Cross-check the policy text with the findings above. Ignore any rule false positive if the clause is negated or actually protects the user.
-            Respond with ONLY valid JSON (no commentary outside JSON):
+            HOW TO EXPLAIN (VERY IMPORTANT):
+            - Talk like a helpful human friend, NOT a strict legal textbook or corporate robot.
+            - Use simple, everyday examples of what actually happens to their phone, contacts, photos, location, or bank account.
+            - Avoid dry legal/tech jargon. If a concept matters (like "binding arbitration" or "indefinite retention"), explain it plainly (e.g., "if a problem happens, you can't take them to court" or "they may keep your data forever").
+            - Cross-check the policy text with the rule findings above — ignore any rule false positive if the policy actually protects the user or says they do NOT do that.
+            - Be fair: if something is normal and harmless for a ${report.contextLabel} app, say so calmly!
+
+            ${languageInstruction(lang)}
+
+            Respond with ONLY valid JSON (keep the JSON keys in English, write all string values in the requested language above):
             {
               "verdict": "safe" | "caution" | "dangerous",
-              "tldr": "3-4 plain-English sentences explaining what the user is agreeing to.",
-              "top_red_flags": ["Up to 4 short strings describing real risks, or empty array if safe."],
-              "missing_protections": ["Up to 3 short strings for missing protections."],
-              "good_signs": ["Up to 3 short strings for user-friendly protections present."]
+              "tldr": "3-4 friendly, crystal-clear everyday sentences telling the user what they are really agreeing to and whether they should worry.",
+              "top_red_flags": ["Up to 4 short, easy-to-understand bullet points of real risks, or empty array if safe."],
+              "missing_protections": ["Up to 3 short, plain-language bullets of helpful rights/protections that are missing."],
+              "good_signs": ["Up to 3 short, plain-language bullets of good/safe things this app actually promises."]
             }
 
             POLICY TEXT:

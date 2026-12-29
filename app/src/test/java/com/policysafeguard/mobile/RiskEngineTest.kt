@@ -122,4 +122,12 @@ class RiskEngineTest {
         assertEquals("This app shares anonymized usage metrics.", recovered?.summary)
         assertEquals(1, recovered?.topRedFlags?.size)
     }
+
+    @Test
+    fun resolvesResponseLanguagesCorrectly() {
+        assertEquals(com.policysafeguard.mobile.model.AppLanguage.ENGLISH, com.policysafeguard.mobile.model.AppLanguage.fromCode("en"))
+        assertEquals(com.policysafeguard.mobile.model.AppLanguage.TELUGU, com.policysafeguard.mobile.model.AppLanguage.fromCode("te"))
+        assertEquals(com.policysafeguard.mobile.model.AppLanguage.HINDI, com.policysafeguard.mobile.model.AppLanguage.fromCode("hi"))
+        assertEquals(com.policysafeguard.mobile.model.AppLanguage.ENGLISH, com.policysafeguard.mobile.model.AppLanguage.fromCode("unknown"))
+    }
 }

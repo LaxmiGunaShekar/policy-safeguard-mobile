@@ -15,6 +15,7 @@ class LocalStore(context: Context) {
         geminiApiKey = prefs.getString("gemini_api_key", "") ?: "",
         geminiModel = prefs.getString("gemini_model", "gemini-3.5-flash-lite") ?: "gemini-3.5-flash-lite",
         backendUrl = prefs.getString("backend_url", "") ?: "",
+        responseLanguage = prefs.getString("response_language", "en") ?: "en",
         floatingPillEnabled = prefs.getBoolean("floating_pill_enabled", true),
         autoDetectEnabled = prefs.getBoolean("auto_detect_enabled", true)
     )
@@ -24,6 +25,7 @@ class LocalStore(context: Context) {
             .putString("gemini_api_key", settings.geminiApiKey.trim())
             .putString("gemini_model", settings.geminiModel.trim().ifEmpty { "gemini-3.5-flash-lite" })
             .putString("backend_url", HybridAiService.normalizeBackendUrl(settings.backendUrl))
+            .putString("response_language", settings.responseLanguage.ifBlank { "en" })
             .putBoolean("floating_pill_enabled", settings.floatingPillEnabled)
             .putBoolean("auto_detect_enabled", settings.autoDetectEnabled)
             .apply()

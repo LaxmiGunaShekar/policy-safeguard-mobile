@@ -53,6 +53,18 @@
                 android:resource="@xml/accessibility_service_config" />
         </service>
 
+        <!-- Quick Settings Tile: manual on-demand scan of any screen -->
+        <service
+            android:name=".service.PolicyTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_shield_badge"
+            android:label="Scan Policy"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <!-- FileProvider for sharing generated 2x Retina PNG Report Cards -->
         <provider
             android:name="androidx.core.content.FileProvider"
