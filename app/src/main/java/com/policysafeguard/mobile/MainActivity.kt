@@ -223,6 +223,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        PolicyAccessibilityService.instance?.onHostAppVisibilityChanged(true)
+    }
+
+    override fun onPause() {
+        PolicyAccessibilityService.instance?.onHostAppVisibilityChanged(false)
+        super.onPause()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
