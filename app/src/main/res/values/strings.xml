@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Policy Safeguard</string>
+    <string name="accessibility_label">Policy Safeguard Scanner</string>
+    <string name="accessibility_description">Detects Privacy Policy and Terms of Service screens across apps and browsers so you can scan them instantly with one tap via the floating Policy Safeguard pill. Text is analyzed locally on your device.</string>
+</resources>
