@@ -16,7 +16,7 @@
 <br />
 
 <a href="https://github.com/LaxmiGunaShekar/policy-safeguard-mobile/releases/download/v1.0.0/PolicySafeguard-v1.0.0.apk">
-  <img src="https://img.shields.io/badge/DOWNLOAD%20APK-v1.0.0%20(18.6%20MB)-10B981?style=for-the-badge&logo=android&logoColor=white" alt="Download APK v1.0.0" />
+  <img src="https://img.shields.io/badge/DOWNLOAD%20APK-v1.0.0%20(12.1%20MB)-10B981?style=for-the-badge&logo=android&logoColor=white" alt="Download APK v1.0.0" />
 </a>
 &nbsp;
 <a href="https://github.com/LaxmiGunaShekar/policy-safeguard-mobile/releases/latest">
@@ -35,21 +35,21 @@
 
 | Resource | Link | Description |
 | :--- | :--- | :--- |
-| **Android APK (v1.0.0)** | [Download PolicySafeguard-v1.0.0.apk](https://github.com/LaxmiGunaShekar/policy-safeguard-mobile/releases/download/v1.0.0/PolicySafeguard-v1.0.0.apk) | Direct sideloadable Android installer (`18.58 MB`, Android 8.0+) |
+| **Android APK (v1.0.0)** | [Download PolicySafeguard-v1.0.0.apk](https://github.com/LaxmiGunaShekar/policy-safeguard-mobile/releases/download/v1.0.0/PolicySafeguard-v1.0.0.apk) | Direct sideloadable Android installer (`12.12 MB`, Android 8.0+) |
 | **All Releases** | [GitHub Releases](https://github.com/LaxmiGunaShekar/policy-safeguard-mobile/releases) | Version history, release notes, and APK checksums |
 | **Desktop Companion** | [policy-threat-analyzer](https://github.com/LaxmiGunaShekar/policy-threat-analyzer) | Chrome MV3 extension + FastAPI backend (v3.1) |
 | **Free Gemini API Key** | [Google AI Studio](https://aistudio.google.com/) | Get a free-tier `GEMINI_API_KEY` (no paid plan required) |
 | **Android Studio** | [developer.android.com/studio](https://developer.android.com/studio) | Required only if building from source |
 | **Report an Issue** | [GitHub Issues](https://github.com/LaxmiGunaShekar/policy-safeguard-mobile/issues) | Bug reports, feedback, and feature ideas |
 
-### APK Checksum (`v1.0.0` Debug Build)
+### APK Checksum (`v1.0.0` Release Build)
 
 | Field | Value |
 | :--- | :--- |
 | **File** | `PolicySafeguard-v1.0.0.apk` |
-| **Size** | `18.58 MB` (`19,477,944` bytes) |
+| **Size** | `12.12 MB` (`12,710,532` bytes) |
 | **Min Android** | Android 8.0 (`API 26`) — Target `API 37` |
-| **SHA-256** | `C41A35CD517CBBF9FFDF00E2D5D9E87D79168517933FEA85DE0700BD1E6F7266` |
+| **SHA-256** | `0F1C2BA10D8C432B5227048049310E9C7A737E8A6C7CF530EEC70C5507AC3453` |
 
 ---
 
